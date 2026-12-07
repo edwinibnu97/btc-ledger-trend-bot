@@ -1,10 +1,7 @@
-"""BTC Ledger trend bot (btc-ledger/v1): selective trend entry + pyramid + guard.
-
-Per asset: buy 20% of holdings when EMA12 > EMA48 and the 6h return exceeds
-+1.5%; add 20% once when price is 2% above the entry fill. Only exit is the
-equity guard: holdings 2% below peak -> sell all, pause buys 24 steps.
-Score = final BTC x (1 - worst drawdown), so no whipsaw exits. Integer math
-only (deterministic); stdlib only. One candle line in, one decision out.
+"""BTC Ledger trend bot (btc-ledger/v1). Per asset: buy 20% when EMA12 > EMA48
+and 6h return > +1.5%; add 20% once at +2% above entry fill. Only exit is the
+equity guard: holdings 2% below peak -> sell all, pause buys 24 steps. Score
+= final BTC x (1 - worst drawdown). Integer math only; stdlib only.
 """
 import json
 import sys
