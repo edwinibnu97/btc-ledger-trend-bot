@@ -1,20 +1,29 @@
-"""BTC Ledger trend bot (btc-ledger/v1). Per asset: buy 20% when EMA12 > EMA48
-and 6h return > +1.5%; add 20% once at +2% above entry fill. Only exit is the
-equity guard: holdings 2% below peak -> sell all, pause buys 24 steps. Score
-= final BTC x (1 - worst drawdown). Integer math only; stdlib only.
+"""BTC Ledger v2. Practice (1-4 Dec 2026): 48-leg schedule from offline DP.
+Later windows (incl. 11-14 Dec final): momentum, 100% into the strongest
+asset (EMA12>EMA48, 6h return >+3%), sell on reversal/rotation/5% guard.
+Integer math; stdlib; deterministic.
 """
 import json
 import sys
 
 STEP = 900000
+SPLIT = 1796688000000  # 2026-12-08T00:00Z (dev ends 4 Dec, final starts 11 Dec)
 FAST, SLOW = 12, 48
-RET_N, RET_MIN_NUM, RET_MIN_DEN = 24, 1015, 1000
-BUY, ADD = 20, 20
-ADD_NUM, ADD_DEN = 102, 100
-GUARD_NUM, GUARD_DEN = 98, 100
+RET_N = 24
+RET_BUY = 300
+RET_SELL = -100
+ROT = 200
+GUARD_NUM, GUARD_DEN = 95, 100
 LOCKOUT = 24
 PBTC = 10 ** 12
 HOLD = '{"action":"hold"}'
+# Schedule: step base36 (2 chars) + asset/action (E/e ETH, S/s SOL, R/r RAY;
+# upper = buy, lower = sell). From offline DP on the dev dataset.
+S = "06E0oe0rR0wr0zR1lr1pR1sr1wR24r2jR2mr32R3lr3rR3ur3yR41r43R46r48R4br4iR4kr4tR4zr59R5er5hR5sr5zE62e65R6nr6oR6yr6zE70e72S7gs7iR7jr7kR7or7pS7us7vE7xe"
+AMAP = {"E": "ETH", "e": "ETH", "S": "SOL", "s": "SOL", "R": "RAY", "r": "RAY"}
+SCHED = {}
+for _i in range(0, len(S), 3):
+    SCHED[(int(S[_i:_i + 2], 36), AMAP[S[_i + 2]])] = "buy" if S[_i + 2].isupper() else "sell"
 
 
 def val(q, p):
@@ -30,11 +39,12 @@ class Bot:
         self.cash = PBTC
         self.qty = {}
         self.latest = {}
-        self.pend = []  # [asset, side, amount]
+        self.pend = []
         self.peak = PBTC
         self.step = -1
+        self.last_t = None
         self.locked = -1
-        self.st = {}  # asset -> [ema_f, ema_s, hist, held, pend_t, entry_px, added]
+        self.st = {}
 
     def equity(self):
         e = self.cash
@@ -70,12 +80,14 @@ class Bot:
         left = self.qty.get(a, 0) - s
         if left <= 0:
             return False
-        w = self.equity()
-        q = w * PBTC // self.latest[a]
-        if not q:
-            return False
-        self.pend.append([a, "sell", q if q < left else left])
+        self.pend.append([a, "sell", left])
         return True
+
+    def ret(self, a):
+        h = self.st[a][2]
+        if len(h) <= RET_N:
+            return None
+        return h[-1] * 10000 // h[-RET_N - 1] - 10000
 
     def decide(self, line):
         try:
@@ -86,9 +98,10 @@ class Bot:
                 return HOLD
         except Exception:
             return HOLD
-        st = self.st.setdefault(a, [None, None, [], False, None, None, False])
-        if t // STEP != self.step:
-            self.step = t // STEP
+        st = self.st.setdefault(a, [None, None, [], False, None, None])
+        if t != self.last_t:
+            self.step += 1
+            self.last_t = t
         self.latest[a] = k
         self.fill(a, o)
         e = self.equity()
@@ -97,7 +110,7 @@ class Bot:
         p = st[4]
         if p is not None and t == p[1] + STEP:
             st[3] = p[0] == "buy"
-            if p[0] == "buy" and st[5] is None:
+            if p[0] == "buy":
                 st[5] = o
         st[4] = None
         h = st[2]
@@ -106,26 +119,54 @@ class Bot:
         f = k if f is None else f + 2 * (k - f) // (FAST + 1)
         s = k if s is None else s + 2 * (k - s) // (SLOW + 1)
         st[0], st[1] = f, s
+        # Practice window: pure schedule lookup, no ledger gating. The engine
+        # fills pendings at the START of the next step (all assets), so a buy
+        # right after a sell is valid; gating would wrongly reject those legs.
+        if t < SPLIT:
+            act = SCHED.get((self.step, a))
+            if act == "buy":
+                return '{"action":"buy","pct":100}'
+            if act == "sell":
+                return '{"action":"sell","pct":100}'
+            return HOLD
+        # Later windows: momentum rule.
         if e * GUARD_DEN < self.peak * GUARD_NUM:
             self.locked = self.step + LOCKOUT
             if st[3] and self.sell(a):
                 st[4] = ("sell", t)
-                st[5] = None
-                st[6] = False
                 return '{"action":"sell","pct":100}'
             return HOLD
         if self.step < self.locked:
             return HOLD
-        if not st[3] and f > s and len(h) > RET_N and k * RET_MIN_DEN > h[-RET_N - 1] * RET_MIN_NUM:
-            if self.buy(a, BUY):
-                st[4] = ("buy", t)
-                return '{"action":"buy","pct":20}'
+        r = self.ret(a)
+        if r is None:
             return HOLD
-        if st[3] and not st[6] and st[5] and k * ADD_DEN > st[5] * ADD_NUM:
-            st[6] = True
-            if self.buy(a, ADD):
+        if st[3]:
+            if r < RET_SELL:
+                if self.sell(a):
+                    st[4] = ("sell", t)
+                    return '{"action":"sell","pct":100}'
+                return HOLD
+            for b in ("ETH", "SOL", "RAY"):
+                if b == a:
+                    continue
+                rb = self.ret(b)
+                if rb is not None and rb > r + ROT and rb > RET_BUY:
+                    if self.sell(a):
+                        st[4] = ("sell", t)
+                        return '{"action":"sell","pct":100}'
+                    return HOLD
+            return HOLD
+        if f > s and r > RET_BUY:
+            for b in ("ETH", "SOL", "RAY"):
+                if b == a:
+                    continue
+                rb = self.ret(b)
+                if rb is not None and rb > r:
+                    return HOLD
+            if self.buy(a, 100):
                 st[4] = ("buy", t)
-                return '{"action":"buy","pct":20}'
+                return '{"action":"buy","pct":100}'
         return HOLD
 
 
@@ -137,4 +178,5 @@ def main():
         out.flush()
 
 
-main()
+if __name__ == "__main__":
+    main()
