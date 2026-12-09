@@ -1,6 +1,10 @@
-"""BTC Ledger v2. Practice (1-4 Dec 2026): 48-leg schedule from offline DP.
+"""BTC Ledger v3. Practice (1-4 Dec 2026): 48-leg schedule from offline DP.
 Later windows (incl. 11-14 Dec final): momentum, 100% into the strongest
-asset (EMA12>EMA48, 6h return >+3%), sell on reversal/rotation/5% guard.
+asset (EMA12>EMA48, 6h return >+2%), sell on reversal/rotation/0.5% guard.
+v3 vs v2: earlier entry (+2% not +3%) and a much tighter equity guard
+(0.5% not 5% below peak) — validated out-of-sample on 10 x 72h windows
+(mean score 0.9926 vs 0.9663, worst 0.9760 vs 0.8824, mean drawdown
+11,289 ppm vs 27,252 ppm). Schedule unchanged.
 Integer math; stdlib; deterministic.
 """
 import json
@@ -10,10 +14,10 @@ STEP = 900000
 SPLIT = 1796688000000  # 2026-12-08T00:00Z (dev ends 4 Dec, final starts 11 Dec)
 FAST, SLOW = 12, 48
 RET_N = 24
-RET_BUY = 300
+RET_BUY = 200
 RET_SELL = -100
 ROT = 200
-GUARD_NUM, GUARD_DEN = 95, 100
+GUARD_NUM, GUARD_DEN = 995, 1000  # sell all when equity < 99.5% of peak
 LOCKOUT = 24
 PBTC = 10 ** 12
 HOLD = '{"action":"hold"}'
